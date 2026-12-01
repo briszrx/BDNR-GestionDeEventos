@@ -70,7 +70,7 @@ def query_1_recommend_by_friends(client: pydgraph.DgraphClient):
                     venue
                     city
                 }
-                friends_2: FRIENDS_WITH @filter(not uid(me, f1)) {
+                friends_2: FRIENDS_WITH @filter(not uid(me) and not uid(f1)) {
                     username
                     events_2: ATTENDED @filter(eq(category, $cat)) {
                         event_id
@@ -102,7 +102,7 @@ def query_1_recommend_by_friends(client: pydgraph.DgraphClient):
             recommended[eid]["f1"].add(f1["username"])
 
         for f2 in f1.get("friends_2", []):
-            if f2["username"] in first_degree_names:
+            if f2["username"] == u["username"] or f2["username"] in first_degree_names:
                 continue
             for ev in f2.get("events_2", []):
                 eid = ev["event_id"]
@@ -121,7 +121,6 @@ def query_1_recommend_by_friends(client: pydgraph.DgraphClient):
             print(f"   -> Amigos 1er grado: {', '.join(info['f1'])}")
         if info["f2"]:
             print(f"   -> Amigos 2do grado: {', '.join(info['f2'])}")
-
     
 
 
