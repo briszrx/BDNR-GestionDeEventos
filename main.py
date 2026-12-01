@@ -185,16 +185,16 @@ def menu_mongo(db):
 
 def menu_dgraph(client):
     while True:
-        print("\n================ MENÚ DGRAPH (RED SOCIAL Y EVENTOS) ================")
-        print("1. Recomendar eventos por categoría (amigos de 1er y 2do grado)")
-        print("2. Descubrir posibles amigos por co-asistencia a eventos pasados")
-        print("3. Recomendar eventos por intereses (Topics) y actividad de amigos")
-        print("4. Analizar fidelización de un organizador (3+ eventos distintos)")
-        print("5. Encontrar usuarios afines por temas y categoría asistida")
-        print("6. Detectar amigos inactivos (últimos 3 meses) y sugerir eventos futuros")
-        print("7. Identificar líderes de opinión (nodos clave que influyen amigos)")
-        print("8. Ver matriz de interacción directa e indirecta (usuario <-> evento)")
-        print("9. Volver al menú principal")
+        print("\n--- Red social, intereses y recomendaciones (Dgraph) ---")
+        print("1. Recomendar eventos de una categoría (según amigos de 1er y 2do grado)")
+        print("2. Sugerir nuevos amigos (usuarios con 2+ eventos pasados en común)")
+        print("3. Recomendar eventos por gustos propios (temas de interés + actividad de amigos)")
+        print("4. Analizar fidelización de un organizador (asistentes recurrentes a 3+ eventos)")
+        print("5. Encontrar usuarios con gustos similares (temas y categorías en común)")
+        print("6. Reactivar amigos inactivos (sin actividad en 3 meses -> sugerir eventos futuros)")
+        print("7. Identificar líderes de opinión (usuarios que influyen a 2+ amigos tras recomendar)")
+        print("8. Ver relación usuario-evento (interacción directa y actividad de sus amigos)")
+        print("9. Regresar al menú principal")
 
         try:
             option = leer_opcion("\nSelecciona una de las consultas: ")
