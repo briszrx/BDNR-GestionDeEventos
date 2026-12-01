@@ -532,7 +532,6 @@ def query_7_key_opinion_leaders(client: pydgraph.DgraphClient):
     query = """
     query req7($eid: string) {
         event(func: eq(event_id, $eid)) @filter(type(Event)) {
-            target_ev as uid
             event_id
             event_name
             category
@@ -542,8 +541,12 @@ def query_7_key_opinion_leaders(client: pydgraph.DgraphClient):
                 username
                 friends: FRIENDS_WITH {
                     friend_username: username
-                    att: ATTENDED @facets(interaction_date) @filter(uid(target_ev)) { uid }
-                    inte: INTERESTED_IN @facets(interaction_date) @filter(uid(target_ev)) { uid }
+                    att: ATTENDED @facets(interaction_date) @filter(eq(event_id, $eid)) {
+                        event_id
+                    }
+                    inte: INTERESTED_IN @facets(interaction_date) @filter(eq(event_id, $eid)) {
+                        event_id
+                    }
                 }
             }
         }
@@ -559,19 +562,31 @@ def query_7_key_opinion_leaders(client: pydgraph.DgraphClient):
     found = False
 
     for rec in ev.get("recommenders", []):
-        rec_date = rec.get("~RECOMMENDS|interaction_date", "")
+        rec_date = (
+            rec.get("recommenders|interaction_date")
+            or rec.get("~RECOMMENDS|interaction_date")
+            or rec.get("RECOMMENDS|interaction_date", "")
+        )
         influenced = {}
 
         for fr in rec.get("friends", []):
             fname = fr["friend_username"]
             dates = []
             for a in fr.get("att", []):
-                d = a.get("ATTENDED|interaction_date", "")
-                if d > rec_date:
+                d = (
+                    a.get("att|interaction_date")
+                    or a.get("ATTENDED|interaction_date")
+                    or a.get("~ATTENDED|interaction_date", "")
+                )
+                if rec_date and d > rec_date:
                     dates.append(f"ATTENDED ({d})")
             for i in fr.get("inte", []):
-                d = i.get("INTERESTED_IN|interaction_date", "")
-                if d > rec_date:
+                d = (
+                    i.get("inte|interaction_date")
+                    or i.get("INTERESTED_IN|interaction_date")
+                    or i.get("~INTERESTED_IN|interaction_date", "")
+                )
+                if rec_date and d > rec_date:
                     dates.append(f"INTERESTED_IN ({d})")
             if dates:
                 influenced[fname] = ", ".join(dates)

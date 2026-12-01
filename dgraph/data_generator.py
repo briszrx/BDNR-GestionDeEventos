@@ -164,6 +164,11 @@ def generate_dgraph_csvs():
     ]
     for i in range(9, 25):
         friendships.append((f"USR-{i:03d}", f"USR-{i+1:03d}"))
+    friendships.extend([
+        ("USR-026", "USR-027"),
+        ("USR-027", "USR-028"),
+        ("USR-028", "USR-029"),
+    ])
     write_csv("friends_with.csv", ["user_id_1", "user_id_2"],
               [{"user_id_1": a, "user_id_2": b} for a, b in friendships])
 
@@ -181,6 +186,27 @@ def generate_dgraph_csvs():
         {"user_id": "USR-007", "event_id": "EVT-002", "interaction_date": (now - timedelta(days=151)).isoformat()},
         {"user_id": "USR-008", "event_id": "EVT-002", "interaction_date": (now - timedelta(days=150)).isoformat()},
     ]
+    opinion_leaders = (
+        ["USR-001", "USR-002", "USR-003"]
+        + [f"USR-{i:03d}" for i in range(10, 25)]
+        + ["USR-027", "USR-028"]
+    )
+    friends_by_user = {}
+    for user_id_1, user_id_2 in friendships:
+        friends_by_user.setdefault(user_id_1, []).append(user_id_2)
+        friends_by_user.setdefault(user_id_2, []).append(user_id_1)
+
+    attended_keys = {(row["user_id"], row["event_id"]) for row in attended}
+    for event, leader_id in zip(events, opinion_leaders):
+        for friend_id in friends_by_user[leader_id][:2]:
+            key = (friend_id, event["event_id"])
+            if key not in attended_keys:
+                attended.append({
+                    "user_id": friend_id,
+                    "event_id": event["event_id"],
+                    "interaction_date": event["date"],
+                })
+                attended_keys.add(key)
     write_csv("attended.csv", ["user_id", "event_id", "interaction_date"], attended)
 
     # 10. INTERESTED_IN (Con interaction_date)
@@ -192,9 +218,14 @@ def generate_dgraph_csvs():
     write_csv("interested_in.csv", ["user_id", "event_id", "interaction_date"], interested_in)
 
     # 11. RECOMMENDS (Con interaction_date)
+    recommendation_date = datetime(2026, 1, 10, 12, 0, 0, tzinfo=timezone.utc).isoformat()
     recommends = [
-        {"user_id": "USR-002", "event_id": "EVT-006", "interaction_date": (now - timedelta(days=12)).isoformat()},
-        {"user_id": "USR-001", "event_id": "EVT-002", "interaction_date": (now - timedelta(days=160)).isoformat()},
+        {
+            "user_id": leader_id,
+            "event_id": event["event_id"],
+            "interaction_date": recommendation_date,
+        }
+        for event, leader_id in zip(events, opinion_leaders)
     ]
     write_csv("recommends.csv", ["user_id", "event_id", "interaction_date"], recommends)
 
