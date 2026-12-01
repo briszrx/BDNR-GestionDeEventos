@@ -1,4 +1,4 @@
-import pydgraph
+import pydgraph  # pyright: ignore[reportMissingImports]
 
 DGRAPH_SCHEMA = """
 

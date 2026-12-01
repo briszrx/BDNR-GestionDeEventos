@@ -35,7 +35,7 @@ def generate_dgraph_csvs():
         "Cine Independiente", "Jazz y Blues", "Desarrollo Web", "Gastronomía"
     ]
     topics = [
-        {"topic_id": f"TOP-{i+1:03d}", "topic_name": name}
+        {"topic_id": f"TOP-{i+1:03d}", "topic_name": name}  
         for i, name in enumerate(topic_names)
     ]
     write_csv("topics.csv", ["topic_id", "topic_name"], topics)
