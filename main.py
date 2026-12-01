@@ -5,6 +5,17 @@ from connect import (
     close_connections,
 )
 
+from dgraph.queries import (
+    query_1_recommend_by_friends,
+    query_2_coattendance_potential_friends,
+    query_3_recommend_by_interests_and_friends,
+    query_4_organizer_loyalty,
+    query_5_similar_users_by_topics_and_category,
+    query_6_inactive_friends_reactivation,
+    query_7_key_opinion_leaders,
+    query_8_user_event_interactions,
+)
+
 
 def menu_cassandra(session):
     while True:
@@ -82,40 +93,43 @@ def menu_mongo(db):
 
 def menu_dgraph(client):
     while True:
-        print("\nDgraph")
-        print("1. Recomendar eventos de una categoría según la red de amigos")
-        print("2. Patrones de co-asistencia (posibles amigos)")
-        print("3. Eventos recomendados por intereses y amigos")
-        print("4. Fidelización de un organizador y propagación entre amigos")
-        print("5. Usuarios similares por temas y categorías")
-        print("6. Amigos inactivos en una categoría (últimos 3 meses)")
-        print("7. Usuarios nodo clave que recomendaron un evento")
-        print("8. Interacciones directas e indirectas usuario-evento")
-        print("9. Regresar al menú principal")
+        print("\n================ MENÚ DGRAPH (RED SOCIAL Y EVENTOS) ================")
+        print("1. Recomendar eventos por categoría (amigos de 1er y 2do grado)")
+        print("2. Descubrir posibles amigos por co-asistencia a eventos pasados")
+        print("3. Recomendar eventos por intereses (Topics) y actividad de amigos")
+        print("4. Analizar fidelización de un organizador (3+ eventos distintos)")
+        print("5. Encontrar usuarios afines por temas y categoría asistida")
+        print("6. Detectar amigos inactivos (últimos 3 meses) y sugerir eventos futuros")
+        print("7. Identificar líderes de opinión (nodos clave que influyen amigos)")
+        print("8. Ver matriz de interacción directa e indirecta (usuario <-> evento)")
+        print("9. Volver al menú principal")
 
-        option = int(input("\nSelecciona una de las consultas: "))
+        try:
+            option = int(input("\nSelecciona una opción (1-9): ").strip())
+        except ValueError:
+            print("Por favor, ingresa un número válido.")
+            continue
 
         if option == 1:
-            print("Consulta 1 Dgraph")
+            query_1_recommend_by_friends(client)
         elif option == 2:
-            print("Consulta 2 Dgraph")
+            query_2_coattendance_potential_friends(client)
         elif option == 3:
-            print("Consulta 3 Dgraph")
+            query_3_recommend_by_interests_and_friends(client)
         elif option == 4:
-            print("Consulta 4 Dgraph")
+            query_4_organizer_loyalty(client)
         elif option == 5:
-            print("Consulta 5 Dgraph")
+            query_5_similar_users_by_topics_and_category(client)
         elif option == 6:
-            print("Consulta 6 Dgraph")
+            query_6_inactive_friends_reactivation(client)
         elif option == 7:
-            print("Consulta 7 Dgraph")
+            query_7_key_opinion_leaders(client)
         elif option == 8:
-            print("Consulta 8 Dgraph")
+            query_8_user_event_interactions(client)
         elif option == 9:
             break
         else:
-            print("No se puede eso. Intenta otra vez")
-
+            print("Opción inválida. Elige un número del 1 al 9.")
 
 def main():
     print("Conectando\n")

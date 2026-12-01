@@ -349,9 +349,10 @@ def query_4_organizer_loyalty(client: pydgraph.DgraphClient):
     user_friends_map = {}
 
     for ev in org.get("events", []):
+        ev_label = f"{ev['event_name']} ({ev['date'][:10]})"
         for att in ev.get("attendees", []):
             uname = att["username"]
-            user_events.setdefault(uname, set()).add(ev["event_name"])
+            user_events.setdefault(uname, {})[ev["event_id"]] = ev_label
             user_friends_map.setdefault(uname, set())
             for fr in att.get("friends", []):
                 if fr.get("friend_att") or fr.get("friend_int"):
@@ -362,10 +363,10 @@ def query_4_organizer_loyalty(client: pydgraph.DgraphClient):
     for ev in org.get("events", []):
         print(f"  - {ev['event_name']} | {ev['date']} | {ev['category']} | {ev['venue']}")
 
-    recurrent = {u: evs for u, evs in user_events.items() if len(evs) >= 3}
+    recurrent = {u: list(evs.values()) for u, evs in user_events.items() if len(evs) >= 3}
     print("\nUsuarios recurrentes (3+ eventos distintos):")
     if not recurrent:
-        print("  Ningún usuario alcanzó 3 asistencias con este organizador.")
+        print("  Ningún usuario alcanzó 2 asistencias con este organizador.")
         return
 
     for uname, evs in recurrent.items():
