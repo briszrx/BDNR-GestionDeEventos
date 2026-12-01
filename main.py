@@ -5,6 +5,17 @@ from connect import (
     get_dgraph_connection,
     close_connections,
 )
+from dgraph.queries import (
+    query_1_recommend_by_friends,
+    query_2_coattendance_potential_friends,
+    query_3_recommend_by_interests_and_friends,
+    query_4_organizer_loyalty,
+    query_5_similar_users_by_topics_and_category,
+    query_6_inactive_friends_reactivation,
+    query_7_key_opinion_leaders,
+    query_8_user_event_interactions,
+)
+
 from mongo.queries import (
     crear_indices_mongo,
     obtener_execution_stats,
