@@ -4,3 +4,4 @@ __pycache__/
 *.log
 data/Mongo/*.csv
 data/Dgraph/*.csv
+data/Cassandra/*.csv

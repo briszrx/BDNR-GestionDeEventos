@@ -285,3 +285,37 @@ def req8_boletaje_evento(db, nombre_evento):
         }
     ]
     return list(db["events"].aggregate(pipeline))
+
+def obtener_execution_stats(db, pipeline):
+    """Obtiene métricas de ejecución (IXSCAN, documentos y llaves examinadas) para un pipeline."""
+    explain_res = db.command(
+        "explain",
+        {"aggregate": "events", "pipeline": pipeline, "cursor": {}},
+        verbosity="executionStats"
+    )
+
+    stats = explain_res.get("executionStats")
+    if not stats and "stages" in explain_res:
+        cursor_stage = explain_res["stages"][0].get("$cursor", {})
+        stats = cursor_stage.get("executionStats", {})
+
+    def buscar_etapas(plan):
+        etapas = []
+        if not isinstance(plan, dict):
+            return etapas
+        if "stage" in plan:
+            etapas.append(plan["stage"])
+        if "inputStage" in plan:
+            etapas.extend(buscar_etapas(plan["inputStage"]))
+        for sub in plan.get("inputStages", []):
+            etapas.extend(buscar_etapas(sub))
+        return etapas
+
+    etapas = buscar_etapas(stats.get("executionStages", {}))
+    return {
+        "etapas_plan": " -> ".join(etapas) if etapas else "N/A",
+        "tiempo_ms": stats.get("executionTimeMillis", 0),
+        "llaves_examinadas": stats.get("totalKeysExamined", 0),
+        "documentos_examinados": stats.get("totalDocsExamined", 0),
+        "documentos_devueltos": stats.get("nReturned", 0),
+    }

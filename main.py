@@ -7,6 +7,7 @@ from connect import (
 )
 from mongo.queries import (
     crear_indices_mongo,
+    obtener_execution_stats,
     req1_detalle_evento,
     req2_eventos_por_categoria,
     req3_eventos_por_organizador,
@@ -16,16 +17,6 @@ from mongo.queries import (
     req6_busqueda_libre,
     req7_itinerario_evento,
     req8_boletaje_evento,
-)
-from dgraph.queries import (
-    query_1_recommend_by_friends,
-    query_2_coattendance_potential_friends,
-    query_3_recommend_by_interests_and_friends,
-    query_4_organizer_loyalty,
-    query_5_similar_users_by_topics_and_category,
-    query_6_inactive_friends_reactivation,
-    query_7_key_opinion_leaders,
-    query_8_user_event_interactions,
 )
 
 def leer_opcion(mensaje):
@@ -54,6 +45,17 @@ def imprimir_resultados_mongo(resultados):
             else:
                 print(f"  {clave}: {valor}")
     print("=" * 50)
+
+
+def imprimir_execution_stats(nombre_req, stats):
+    print("\n" + "-" * 50)
+    print(f"Execution Stats — {nombre_req}")
+    print(f"  Etapas del plan:       {stats['etapas_plan']}")
+    print(f"  Tiempo de ejecución:   {stats['tiempo_ms']} ms")
+    print(f"  Llaves examinadas:     {stats['llaves_examinadas']}")
+    print(f"  Documentos examinados: {stats['documentos_examinados']}")
+    print(f"  Documentos devueltos:  {stats['documentos_devueltos']}")
+    print("-" * 50)
 
 
 def menu_cassandra(session):
@@ -111,8 +113,9 @@ def menu_mongo(db):
         print("5. Próximos eventos en una ciudad")
         print("6. Búsqueda libre por palabras clave")
         print("7. Agenda de un evento")
-        print("8. Tipos de boletos de un evento")
-        print("9. Regresar al menú principal")
+        print("8. Opciones de boletaje de un evento")
+        print("9. Ver diagnóstico de índices (executionStats)")
+        print("10. Regresar al menú principal")
 
         try:
             option = leer_opcion("\nSelecciona una de las consultas: ")
@@ -123,20 +126,20 @@ def menu_mongo(db):
             continue
 
         if option == 1:
-            nombre = input("Nombre (o inicio del nombre) del evento: ").strip()
+            nombre = input("Nombre (o inicio del nombre) del evento (ej. Corona Capital, Rock en tu Idioma): ").strip()
             imprimir_resultados_mongo(req1_detalle_evento(db, nombre))
 
         elif option == 2:
-            categoria = input("Categoría (Concierto, Festival, Conferencia, Taller, Teatro): ").strip()
-            f_ini = input("Fecha inicio YYYY-MM-DD (Enter para omitir): ").strip()
-            f_fin = input("Fecha fin YYYY-MM-DD (Enter para omitir): ").strip()
+            categoria = input("Categoría (ej. Concierto, Festival, Conferencia, Taller): ").strip()
+            f_ini = input("Fecha inicio YYYY-MM-DD (ej. 2026-12-01, Enter para omitir): ").strip()
+            f_fin = input("Fecha fin YYYY-MM-DD (ej. 2027-04-30, Enter para omitir): ").strip()
             dt_ini = datetime.strptime(f_ini, "%Y-%m-%d") if f_ini else None
             dt_fin = datetime.strptime(f_fin + " 23:59:59", "%Y-%m-%d %H:%M:%S") if f_fin else None
             imprimir_resultados_mongo(req2_eventos_por_categoria(db, categoria, dt_ini, dt_fin))
 
         elif option == 3:
-            organizador = input("Nombre del organizador (ej. Ocesa, Live Nation, Apodaca Group): ").strip()
-            estado = input("Estado (activo / finalizado / cancelado) [Enter para omitir]: ").strip()
+            organizador = input("Nombre del organizador (ej. Ocesa, Live Nation México, Campus Party): ").strip()
+            estado = input("Estado (ej. activo, finalizado, cancelado) [Enter para omitir]: ").strip()
             imprimir_resultados_mongo(req3_eventos_por_organizador(db, organizador, estado if estado else None))
 
         elif option == 4:
@@ -149,7 +152,7 @@ def menu_mongo(db):
                     print("\nSe encontraron varias sedes con ese nombre:")
                     for i, s in enumerate(sedes):
                         print(f"  [{i}] {s['venue_name']} - {s['city']} ({s['address']})")
-                    seleccion = int(input("Elige el número de la sede: ").strip())
+                    seleccion = int(input("Elige el número de la sede (ej. 0): ").strip())
                 else:
                     seleccion = 0
                 sede_elegida = sedes[seleccion]
@@ -159,8 +162,8 @@ def menu_mongo(db):
 
         elif option == 5:
             ciudad = input("Ciudad (ej. Guadalajara, Ciudad de México, Monterrey): ").strip()
-            f_ini = input("Fecha inicio (YYYY-MM-DD): ").strip()
-            f_fin = input("Fecha fin (YYYY-MM-DD): ").strip()
+            f_ini = input("Fecha inicio YYYY-MM-DD (ej. 2026-12-01): ").strip()
+            f_fin = input("Fecha fin YYYY-MM-DD (ej. 2027-03-30): ").strip()
             dt_ini = datetime.strptime(f_ini, "%Y-%m-%d")
             dt_fin = datetime.strptime(f_fin, "%Y-%m-%d")
             imprimir_resultados_mongo(req5_eventos_por_ciudad(db, ciudad, dt_ini, dt_fin))
@@ -170,19 +173,30 @@ def menu_mongo(db):
             imprimir_resultados_mongo(req6_busqueda_libre(db, palabras))
 
         elif option == 7:
-            nombre = input("Nombre exacto del evento (ej. Festival Tecate Pal Norte): ").strip()
+            nombre = input("Nombre exacto del evento (ej. Rock en tu Idioma Sinfónico, Festival Tecate Pal Norte): ").strip()
             imprimir_resultados_mongo(req7_itinerario_evento(db, nombre))
 
         elif option == 8:
-            nombre = input("Nombre exacto del evento (ej. Festival Tecate Pal Norte): ").strip()
+            nombre = input("Nombre exacto del evento (ej. Rock en tu Idioma Sinfónico, Festival Tecate Pal Norte): ").strip()
             imprimir_resultados_mongo(req8_boletaje_evento(db, nombre))
 
         elif option == 9:
+            pipelines_demo = [
+                ("Req 1 (Índice: name)", [{"$match": {"name": {"$regex": "^Corona", "$options": "i"}}}]),
+                ("Req 2 (Índice: category + date)", [{"$match": {"category": "Festival", "date": {"$gte": datetime(2026, 1, 1)}}}]),
+                ("Req 3 (Índice: organizer_name + status)", [{"$match": {"organizer_name": "Ocesa", "status": "finalizado"}}]),
+                ("Req 4 (Índice: venue_name + date)", [{"$match": {"venue_name": "Auditorio Telmex", "date": {"$gte": datetime(2026, 1, 1)}}}]),
+                ("Req 5 (Índice: city + date)", [{"$match": {"city": "Guadalajara", "date": {"$gte": datetime(2026, 1, 1)}}}]),
+                ("Req 6 (Índice de texto: $text)", [{"$match": {"$text": {"$search": "rock alternativo festival"}}}]),
+            ]
+            for titulo, pipe in pipelines_demo:
+                imprimir_execution_stats(titulo, obtener_execution_stats(db, pipe))
+
+        elif option == 10:
             break
         else:
-            print("No se puede eso. Intenta otra vez")
-
-
+            print("No se puede eso. Intenta otra vez.")
+            
 def menu_dgraph(client):
     while True:
         print("\n--- Red social, intereses y recomendaciones (Dgraph) ---")
