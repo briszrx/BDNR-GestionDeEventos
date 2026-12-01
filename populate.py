@@ -1,5 +1,6 @@
-
-
+from connect import get_dgraph_connection, close_connections
+from dgraph.data_generator import generate_dgraph_csvs
+from dgraph.loader import load_all_dgraph
 
 def populate_cassandra():
     # 1. Se abre cada CSV de data/Cassandra/ con csv.DictReader, que entrega cada fila como diccionario.
@@ -25,22 +26,9 @@ def populate_mongodb():
  
  
 def populate_dgraph():
-    # 1. Se aplica el schema (predicados, tipos e índices) con client.alter(pydgraph.Operation(schema=schema)).
-    #    alter() se usa directo sobre client, sin txn().
-    # 2. Se leen los CSV de data/Dgraph/ con csv.DictReader. Los valores llegan como texto: se convierten con
-    #    int(), float() o datetime en ISO 8601 antes de enviarlos.
-    # 3. Se arma una lista de diccionarios por tipo de nodo (usuarios, eventos, temas, organizadores),
-    #    cada uno con "uid": "_:etiqueta" (blank node) y "dgraph.type".
-    # 4. Se insertan los nodos con txn.mutate(set_obj=lista), txn.commit() y txn.discard() en finally.
-    #    Se guarda res.uids, que relaciona cada etiqueta con el UID real asignado por Dgraph.
-    # 5. Se leen los CSV de relaciones (amistades, asistencias, intereses, recomendaciones, temas, organizador).
-    # 6. Se crean las aristas con esos UID: {"uid": uids[origen], "relacion": [{"uid": uids[destino]}]},
-    #    en una mutación por tipo de relación.
-    # 7. La red de amigos se genera con amigos de amigos, usuarios con 2+ eventos en común,
-    #    usuarios inactivos y usuarios recurrentes de un mismo organizador, para que las 8 consultas tengan datos.
-    # 8. Para volver a poblar sin duplicar, se limpia antes con drop_all (pidiendo confirmación, como en la actividad).
-    # 9. Se valida con una consulta type(...) usando client.txn(read_only=True).query().
-    pass
+    generate_dgraph_csvs()
+    client = get_dgraph_connection()
+    load_all_dgraph(client, ask_confirmation=True)
  
  
 if __name__ == "__main__":
