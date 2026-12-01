@@ -1,13 +1,15 @@
-
 import csv
+import json
+import os
 import random
 from datetime import datetime, timedelta
 from bson.objectid import ObjectId
 from faker import Faker
+import pydgraph
 from connect import get_mongo_connection, get_dgraph_connection, close_connections
-from dgraph.data_generator import generate_dgraph_csvs
-from dgraph.loader import load_all_dgraph
 from mongo.generar_datos_mongo import generar_datos_mongo
+from dgraph.data_generator import generate_dgraph_csvs
+from dgraph.schema import drop_all_data, apply_schema
 
 
 def populate_cassandra():
@@ -68,7 +70,7 @@ def populate_mongodb():
                 })
                 hora_cursor = fin_actividad + timedelta(minutes=15)
 
-            # 3b. Arreglo ticket_tiers + 4. Consistencia entre cupos disponibles, asistentes registrados y capacidad de la sede
+            # 4. Se mantiene consistencia entre cupos disponibles, asistentes registrados y capacidad de la sede.
             cap_general = int(max_cap_sede * 0.60)
             cap_preferente = int(max_cap_sede * 0.25)
             cap_vip = max_cap_sede - cap_general - cap_preferente
@@ -119,7 +121,6 @@ def populate_mongodb():
                 "ticket_tiers": ticket_tiers
             })
 
-    # Limpiar colecciones previas para evitar duplicados al re-ejecutar
     db["venue"].delete_many({})
     db["events"].delete_many({})
 
@@ -146,9 +147,163 @@ def populate_mongodb():
 
 
 def populate_dgraph():
+    def _read_csv(filename):
+        filepath = os.path.join("data", "Dgraph", filename)
+        with open(filepath, mode="r", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+
+    def _mutate_in_batches(client: pydgraph.DgraphClient, mutations: list, batch_size: int = 200):
+        uid_map = {}
+        for i in range(0, len(mutations), batch_size):
+            batch = mutations[i:i + batch_size]
+            txn = client.txn()
+            try:
+                res = txn.mutate(set_obj=batch)
+                txn.commit()
+                if res.uids:
+                    uid_map.update(res.uids)
+            finally:
+                txn.discard()
+        return uid_map
+
+    # 7. Generar los CSV base de data/Dgraph/ (red de amigos, co-asistencias, inactivos y recurrentes)
     generate_dgraph_csvs()
     client = get_dgraph_connection()
-    load_all_dgraph(client, ask_confirmation=True)
+
+    # 8. Para volver a poblar sin duplicar, se limpia antes con drop_all (pidiendo confirmación, como en la actividad).
+    resp = input("¿Deseas limpiar Dgraph con drop_all antes de poblar? (s/n): ").strip().lower()
+    if resp == "s":
+        drop_all_data(client)
+
+    # 1. Se aplica el schema (predicados, tipos e índices) con client.alter(pydgraph.Operation(schema=schema)).
+    apply_schema(client)
+
+    # 2 y 3. Se leen los CSV de data/Dgraph/ con csv.DictReader y se arman los nodos con "_:etiqueta" y "dgraph.type".
+    print("[Dgraph] Cargando nodos...")
+    user_nodes = [
+        {
+            "uid": f"_:{r['user_id']}",
+            "dgraph.type": "User",
+            "user_id": r["user_id"],
+            "username": r["username"],
+            "full_name": r["full_name"],
+            "created_at": r["created_at"],
+        }
+        for r in _read_csv("users.csv")
+    ]
+
+    event_nodes = [
+        {
+            "uid": f"_:{r['event_id']}",
+            "dgraph.type": "Event",
+            "event_id": r["event_id"],
+            "event_name": r["event_name"],
+            "category": r["category"],
+            "date": r["date"],
+            "venue": r["venue"],
+            "city": r["city"],
+        }
+        for r in _read_csv("events.csv")
+    ]
+
+    topic_nodes = [
+        {
+            "uid": f"_:{r['topic_id']}",
+            "dgraph.type": "Topic",
+            "topic_id": r["topic_id"],
+            "topic_name": r["topic_name"],
+        }
+        for r in _read_csv("topics.csv")
+    ]
+
+    org_nodes = [
+        {
+            "uid": f"_:{r['organizer_id']}",
+            "dgraph.type": "Organizer",
+            "organizer_id": r["organizer_id"],
+            "organizer_name": r["organizer_name"],
+        }
+        for r in _read_csv("organizers.csv")
+    ]
+
+    # 4. Se insertan los nodos con txn.mutate(set_obj=lista), txn.commit() y txn.discard() en finally, guardando res.uids.
+    uids = {}
+    uids.update(_mutate_in_batches(client, user_nodes))
+    uids.update(_mutate_in_batches(client, event_nodes))
+    uids.update(_mutate_in_batches(client, topic_nodes))
+    uids.update(_mutate_in_batches(client, org_nodes))
+    print(f"[Dgraph] Total de nodos creados: {len(uids)}")
+
+    # 5 y 6. Se leen los CSV de relaciones y se crean las aristas usando los UID reales asignados por Dgraph.
+    print("[Dgraph] Cargando relaciones...")
+
+    friends_edges = []
+    for r in _read_csv("friends_with.csv"):
+        u1, u2 = uids.get(r["user_id_1"]), uids.get(r["user_id_2"])
+        if u1 and u2:
+            friends_edges.append({"uid": u1, "FRIENDS_WITH": [{"uid": u2}]})
+            friends_edges.append({"uid": u2, "FRIENDS_WITH": [{"uid": u1}]})
+    _mutate_in_batches(client, friends_edges)
+
+    org_edges = [
+        {"uid": uids[r["organizer_id"]], "ORGANIZES": [{"uid": uids[r["event_id"]]}]}
+        for r in _read_csv("organizes.csv")
+        if r["organizer_id"] in uids and r["event_id"] in uids
+    ]
+    _mutate_in_batches(client, org_edges)
+
+    topic_edges = [
+        {"uid": uids[r["event_id"]], "HAS_TOPIC": [{"uid": uids[r["topic_id"]]}]}
+        for r in _read_csv("has_topic.csv")
+        if r["event_id"] in uids and r["topic_id"] in uids
+    ]
+    _mutate_in_batches(client, topic_edges)
+
+    interest_edges = [
+        {"uid": uids[r["user_id"]], "HAS_INTEREST": [{"uid": uids[r["topic_id"]]}]}
+        for r in _read_csv("has_interest.csv")
+        if r["user_id"] in uids and r["topic_id"] in uids
+    ]
+    _mutate_in_batches(client, interest_edges)
+
+    # Relaciones con facet interaction_date (ATTENDED, INTERESTED_IN, RECOMMENDS)
+    for csv_file, predicate in [
+        ("attended.csv", "ATTENDED"),
+        ("interested_in.csv", "INTERESTED_IN"),
+        ("recommends.csv", "RECOMMENDS"),
+    ]:
+        faceted_edges = []
+        for r in _read_csv(csv_file):
+            u_uid = uids.get(r["user_id"])
+            e_uid = uids.get(r["event_id"])
+            if u_uid and e_uid:
+                faceted_edges.append({
+                    "uid": u_uid,
+                    predicate: [
+                        {
+                            "uid": e_uid,
+                            f"{predicate}|interaction_date": r["interaction_date"],
+                        }
+                    ],
+                })
+        _mutate_in_batches(client, faceted_edges)
+
+    # 9. Se valida con una consulta type(...) usando client.txn(read_only=True).query().
+    verify_query = """
+    {
+        users(func: type(User)) { total: count(uid) }
+        events(func: type(Event)) { total: count(uid) }
+        topics(func: type(Topic)) { total: count(uid) }
+        organizers(func: type(Organizer)) { total: count(uid) }
+    }
+    """
+    txn = client.txn(read_only=True)
+    try:
+        res = txn.query(verify_query)
+        counts = json.loads(res.json)
+        print("[Dgraph] Verificación de carga:", counts)
+    finally:
+        txn.discard()
 
 
 if __name__ == "__main__":
