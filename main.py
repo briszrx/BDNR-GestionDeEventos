@@ -1,10 +1,22 @@
+from datetime import datetime
 from connect import (
     get_cassandra_session,
     get_mongo_connection,
     get_dgraph_connection,
     close_connections,
 )
-
+from mongo.queries import (
+    crear_indices_mongo,
+    req1_detalle_evento,
+    req2_eventos_por_categoria,
+    req3_eventos_por_organizador,
+    req4_buscar_sedes,
+    req4_cartelera_por_sede,
+    req5_eventos_por_ciudad,
+    req6_busqueda_libre,
+    req7_itinerario_evento,
+    req8_boletaje_evento,
+)
 from dgraph.queries import (
     query_1_recommend_by_friends,
     query_2_coattendance_potential_friends,
@@ -16,10 +28,37 @@ from dgraph.queries import (
     query_8_user_event_interactions,
 )
 
+def leer_opcion(mensaje):
+    entrada = input(mensaje).strip()
+    if not entrada:
+        return None
+    try:
+        return int(entrada)
+    except ValueError:
+        return -1
+
+def imprimir_resultados_mongo(resultados):
+    if not resultados:
+        print("\nNo se encontraron resultados.")
+        return
+
+    print(f"\nSe encontraron {len(resultados)} resultado(s):")
+    for idx, doc in enumerate(resultados, start=1):
+        print("=" * 50)
+        print(f"Resultado #{idx}")
+        for clave, valor in doc.items():
+            if isinstance(valor, list):
+                print(f"  {clave}:")
+                for sub_item in valor:
+                    print(f"    - {sub_item}")
+            else:
+                print(f"  {clave}: {valor}")
+    print("=" * 50)
+
 
 def menu_cassandra(session):
     while True:
-        print("\nCassandra")
+        print("\n--- Bitácoras, historial y actividad temporal (Cassandra) ---")
         print("1. Últimas 15 interacciones de un usuario")
         print("2. Eventos de una sede en un rango de fechas")
         print("3. Historial de cambios de un evento (filtro opcional por tipo de cambio)")
@@ -30,7 +69,13 @@ def menu_cassandra(session):
         print("8. Eventos por disponibilidad (disponible / lleno)")
         print("9. Regresar al menú principal")
 
-        option = int(input("\nSelecciona una de las consultas: "))
+        try:
+            option = leer_opcion("\nSelecciona una de las consultas: ")
+            if option is None:
+                continue
+        except ValueError:
+            print("Por favor, ingresa un número válido.")
+            continue
 
         if option == 1:
             print("Consulta 1 Cassandra")
@@ -55,8 +100,10 @@ def menu_cassandra(session):
 
 
 def menu_mongo(db):
+    crear_indices_mongo(db)
+
     while True:
-        print("\nMongoDB")
+        print("\n--- Catálogo de eventos, sedes y boletaje (MongoDB) ---")
         print("1. Detalles de un evento (nombre exacto o parcial)")
         print("2. Eventos por categoría (rango de fechas opcional)")
         print("3. Eventos de un organizador (filtro opcional por estado)")
@@ -64,27 +111,72 @@ def menu_mongo(db):
         print("5. Próximos eventos en una ciudad")
         print("6. Búsqueda libre por palabras clave")
         print("7. Agenda de un evento")
-        print("8. Opciones de boletaje de un evento")
+        print("8. Tipos de boletos de un evento")
         print("9. Regresar al menú principal")
 
-        option = int(input("\nSelecciona una de las consultas: "))
+        try:
+            option = leer_opcion("\nSelecciona una de las consultas: ")
+            if option is None:
+                continue
+        except ValueError:
+            print("Por favor, ingresa un número válido.")
+            continue
 
         if option == 1:
-            print("Consulta 1 MongoDB")
+            nombre = input("Nombre (o inicio del nombre) del evento: ").strip()
+            imprimir_resultados_mongo(req1_detalle_evento(db, nombre))
+
         elif option == 2:
-            print("Consulta 2 MongoDB")
+            categoria = input("Categoría (Concierto, Festival, Conferencia, Taller, Teatro): ").strip()
+            f_ini = input("Fecha inicio YYYY-MM-DD (Enter para omitir): ").strip()
+            f_fin = input("Fecha fin YYYY-MM-DD (Enter para omitir): ").strip()
+            dt_ini = datetime.strptime(f_ini, "%Y-%m-%d") if f_ini else None
+            dt_fin = datetime.strptime(f_fin + " 23:59:59", "%Y-%m-%d %H:%M:%S") if f_fin else None
+            imprimir_resultados_mongo(req2_eventos_por_categoria(db, categoria, dt_ini, dt_fin))
+
         elif option == 3:
-            print("Consulta 3 MongoDB")
+            organizador = input("Nombre del organizador (ej. Ocesa, Live Nation, Apodaca Group): ").strip()
+            estado = input("Estado (activo / finalizado / cancelado) [Enter para omitir]: ").strip()
+            imprimir_resultados_mongo(req3_eventos_por_organizador(db, organizador, estado if estado else None))
+
         elif option == 4:
-            print("Consulta 4 MongoDB")
+            nombre_sede = input("Nombre de la sede (ej. Auditorio Telmex, Auditorio Metropolitano): ").strip()
+            sedes = req4_buscar_sedes(db, nombre_sede)
+            if not sedes:
+                print("No se encontró ninguna sede con ese nombre.")
+            else:
+                if len(sedes) > 1:
+                    print("\nSe encontraron varias sedes con ese nombre:")
+                    for i, s in enumerate(sedes):
+                        print(f"  [{i}] {s['venue_name']} - {s['city']} ({s['address']})")
+                    seleccion = int(input("Elige el número de la sede: ").strip())
+                else:
+                    seleccion = 0
+                sede_elegida = sedes[seleccion]
+                imprimir_resultados_mongo(
+                    req4_cartelera_por_sede(db, sede_elegida["venue_name"], sede_elegida["_id"])
+                )
+
         elif option == 5:
-            print("Consulta 5 MongoDB")
+            ciudad = input("Ciudad (ej. Guadalajara, Ciudad de México, Monterrey): ").strip()
+            f_ini = input("Fecha inicio (YYYY-MM-DD): ").strip()
+            f_fin = input("Fecha fin (YYYY-MM-DD): ").strip()
+            dt_ini = datetime.strptime(f_ini, "%Y-%m-%d")
+            dt_fin = datetime.strptime(f_fin, "%Y-%m-%d")
+            imprimir_resultados_mongo(req5_eventos_por_ciudad(db, ciudad, dt_ini, dt_fin))
+
         elif option == 6:
-            print("Consulta 6 MongoDB")
+            palabras = input("Palabras clave (ej. rock alternativo festival): ").strip()
+            imprimir_resultados_mongo(req6_busqueda_libre(db, palabras))
+
         elif option == 7:
-            print("Consulta 7 MongoDB")
+            nombre = input("Nombre exacto del evento (ej. Festival Tecate Pal Norte): ").strip()
+            imprimir_resultados_mongo(req7_itinerario_evento(db, nombre))
+
         elif option == 8:
-            print("Consulta 8 MongoDB")
+            nombre = input("Nombre exacto del evento (ej. Festival Tecate Pal Norte): ").strip()
+            imprimir_resultados_mongo(req8_boletaje_evento(db, nombre))
+
         elif option == 9:
             break
         else:
@@ -105,7 +197,9 @@ def menu_dgraph(client):
         print("9. Volver al menú principal")
 
         try:
-            option = int(input("\nSelecciona una opción (1-9): ").strip())
+            option = leer_opcion("\nSelecciona una de las consultas: ")
+            if option is None:
+                continue
         except ValueError:
             print("Por favor, ingresa un número válido.")
             continue
@@ -131,6 +225,7 @@ def menu_dgraph(client):
         else:
             print("Opción inválida. Elige un número del 1 al 9.")
 
+
 def main():
     print("Conectando\n")
     cassandra_session = get_cassandra_session()
@@ -138,13 +233,15 @@ def main():
     dgraph_client = get_dgraph_connection()
 
     while True:
-        print("\nMenu principal")
-        print("1. Cassandra")
-        print("2. MongoDB")
-        print("3. Dgraph")
+        print("\n--- Gestión de Eventos — Selecciona el tipo de búsqueda ---")
+        print("1. Bitácoras, historial y actividad temporal (Cassandra)")
+        print("2. Catálogo de eventos, sedes y boletos (MongoDB)")
+        print("3. Red social, intereses y recomendaciones (Dgraph)")
         print("4. Salir")
 
-        main_option = int(input("\nSelecciona una base de datos: "))
+        main_option = leer_opcion("\nSelecciona una base de datos: ")
+        if main_option is None:
+            continue
 
         if main_option == 1:
             menu_cassandra(cassandra_session)
