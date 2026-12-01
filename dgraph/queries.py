@@ -223,12 +223,13 @@ def query_3_recommend_by_interests_and_friends(client: pydgraph.DgraphClient):
 
     query = """
     query req3($uname: string) {
+        var(func: eq(username, $uname)) @filter(type(User)) {
+            HAS_INTEREST {
+                user_topics as uid
+            }
+        }
         user(func: eq(username, $uname)) @filter(type(User)) {
             username
-            my_topics: HAS_INTEREST {
-                user_topics as uid
-                topic_name
-            }
             FRIENDS_WITH {
                 friend_name: username
                 rec_events: RECOMMENDS {
