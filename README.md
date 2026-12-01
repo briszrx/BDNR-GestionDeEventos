@@ -57,3 +57,6 @@ pip install -r requirements.txt
 1. Probar conexiones: `python connect.py`
 2. Poblar las bases de datos con datos de prueba: `python populate.py`
 3. Ejecutar el menú de consultas: `python main.py`
+
+
+
