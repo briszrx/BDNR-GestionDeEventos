@@ -122,6 +122,8 @@ def query_1_recommend_by_friends(client: pydgraph.DgraphClient):
         if info["f2"]:
             print(f"   -> Amigos 2do grado: {', '.join(info['f2'])}")
 
+    
+
 
 def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
     """Req 2: Posibles amigos sin amistad directa con >= 2 eventos pasados en común."""
@@ -135,6 +137,7 @@ def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
             username
             my_friends: FRIENDS_WITH {
                 friends_uids as uid
+                username
             }
             my_attended: ATTENDED @filter(lt(date, $now)) {
                 ev_a as uid
@@ -144,10 +147,10 @@ def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
                 date
                 venue
                 organizer: ~ORGANIZES { organizer_name }
-                co_att: ~ATTENDED @filter(not uid(me, friends_uids)) {
+                co_att: ~ATTENDED @filter(not uid(me) and not uid(friends_uids)) {
                     username
                 }
-                co_int: ~INTERESTED_IN @filter(not uid(me, friends_uids)) {
+                co_int: ~INTERESTED_IN @filter(not uid(me) and not uid(friends_uids)) {
                     username
                 }
             }
@@ -158,10 +161,10 @@ def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
                 date
                 venue
                 organizer: ~ORGANIZES { organizer_name }
-                co_att: ~ATTENDED @filter(not uid(me, friends_uids)) {
+                co_att: ~ATTENDED @filter(not uid(me) and not uid(friends_uids)) {
                     username
                 }
-                co_int: ~INTERESTED_IN @filter(not uid(me, friends_uids)) {
+                co_int: ~INTERESTED_IN @filter(not uid(me) and not uid(friends_uids)) {
                     username
                 }
             }
@@ -175,6 +178,7 @@ def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
         return
 
     u = users[0]
+    my_friend_names = {f["username"] for f in u.get("my_friends", [])}
     all_my_events = u.get("my_attended", []) + u.get("my_interested", [])
     candidates = {}
 
@@ -186,12 +190,16 @@ def query_2_coattendance_potential_friends(client: pydgraph.DgraphClient):
 
         for p in ev.get("co_att", []):
             uname = p["username"]
+            if uname == u["username"] or uname in my_friend_names:
+                continue
             candidates.setdefault(uname, {})
             candidates[uname].setdefault(eid, {"event": ev_summary, "relations": set()})
             candidates[uname][eid]["relations"].add("ATTENDED")
 
         for p in ev.get("co_int", []):
             uname = p["username"]
+            if uname == u["username"] or uname in my_friend_names:
+                continue
             candidates.setdefault(uname, {})
             candidates[uname].setdefault(eid, {"event": ev_summary, "relations": set()})
             candidates[uname][eid]["relations"].add("INTERESTED_IN")
@@ -506,3 +514,133 @@ def query_6_inactive_friends_reactivation(client: pydgraph.DgraphClient):
 
 
 
+# ==============================================================================
+# BLOQUE 3: Requerimientos 7 y 8
+# ==============================================================================
+
+def query_7_key_opinion_leaders(client: pydgraph.DgraphClient):
+    """Req 7: Usuarios que recomendaron un evento y lograron >= 2 amigos influenciados después."""
+    ev_search = input("Ingresa el nombre (o parte) del evento (ej. Corona Capital): ").strip()
+    event_id = select_event_edition(client, ev_search)
+    if not event_id:
+        return
+
+    query = """
+    query req7($eid: string) {
+        event(func: eq(event_id, $eid)) @filter(type(Event)) {
+            target_ev as uid
+            event_id
+            event_name
+            category
+            date
+            recommenders: ~RECOMMENDS @facets(interaction_date) {
+                user_id
+                username
+                friends: FRIENDS_WITH {
+                    friend_username: username
+                    att: ATTENDED @facets(interaction_date) @filter(uid(target_ev)) { uid }
+                    inte: INTERESTED_IN @facets(interaction_date) @filter(uid(target_ev)) { uid }
+                }
+            }
+        }
+    }
+    """
+    data = run_dql(client, query, {"$eid": event_id})
+    events = data.get("event", [])
+    if not events:
+        return
+
+    ev = events[0]
+    print(f"\n--- Líderes de opinión para '{ev['event_name']}' ({ev['category']} | {ev['date']}) ---")
+    found = False
+
+    for rec in ev.get("recommenders", []):
+        rec_date = rec.get("~RECOMMENDS|interaction_date", "")
+        influenced = {}
+
+        for fr in rec.get("friends", []):
+            fname = fr["friend_username"]
+            dates = []
+            for a in fr.get("att", []):
+                d = a.get("ATTENDED|interaction_date", "")
+                if d > rec_date:
+                    dates.append(f"ATTENDED ({d})")
+            for i in fr.get("inte", []):
+                d = i.get("INTERESTED_IN|interaction_date", "")
+                if d > rec_date:
+                    dates.append(f"INTERESTED_IN ({d})")
+            if dates:
+                influenced[fname] = ", ".join(dates)
+
+        if len(influenced) >= 2:
+            found = True
+            print(f"* Nodo clave: {rec['username']} (ID: {rec['user_id']}) | Recomendó el: {rec_date}")
+            for fname, actions in influenced.items():
+                print(f"   -> Amigo influenciado: {fname} | {actions}")
+
+    if not found:
+        print("Ningún recomendador alcanzó al menos 2 amigos influenciados posteriormente.")
+
+
+def query_8_user_event_interactions(client: pydgraph.DgraphClient):
+    """Req 8: Vínculos directos e indirectos (amigos directos) entre un usuario y un evento."""
+    username = input("Ingresa el username del usuario (ej. ana_gomez): ").strip()
+    ev_search = input("Ingresa el nombre (o parte) del evento (ej. Corona Capital): ").strip()
+    event_id = select_event_edition(client, ev_search)
+    if not event_id:
+        return
+
+    query = """
+    query req8($uname: string, $eid: string) {
+        target_event(func: eq(event_id, $eid)) @filter(type(Event)) {
+            ev_uid as uid
+            event_name
+            date
+        }
+        user(func: eq(username, $uname)) @filter(type(User)) {
+            username
+            direct_att: ATTENDED @filter(uid(ev_uid)) { uid }
+            direct_int: INTERESTED_IN @filter(uid(ev_uid)) { uid }
+            direct_rec: RECOMMENDS @filter(uid(ev_uid)) { uid }
+            friends: FRIENDS_WITH {
+                username
+                f_att: ATTENDED @filter(uid(ev_uid)) { uid }
+                f_int: INTERESTED_IN @filter(uid(ev_uid)) { uid }
+                f_rec: RECOMMENDS @filter(uid(ev_uid)) { uid }
+            }
+        }
+    }
+    """
+    data = run_dql(client, query, {"$uname": username, "$eid": event_id})
+    users = data.get("user", [])
+    evs = data.get("target_event", [])
+    if not users or not evs:
+        print("Usuario o evento no encontrado.")
+        return
+
+    u = users[0]
+    ev = evs[0]
+
+    def summarize_rels(node, prefix):
+        rels = []
+        if node.get(f"{prefix}_att"):
+            rels.append("Asistió (ATTENDED)")
+        if node.get(f"{prefix}_int"):
+            rels.append("Interesado (INTERESTED_IN)")
+        if node.get(f"{prefix}_rec"):
+            rels.append("Recomendó (RECOMMENDS)")
+        return rels
+
+    print(f"\n--- Matriz de interacción: {u['username']} <-> '{ev['event_name']}' ({ev['date']}) ---")
+    direct = summarize_rels(u, "direct")
+    print(f"Vínculos directos de {u['username']}: {', '.join(direct) if direct else 'Ninguno'}")
+
+    print("Vínculos a través de amigos directos:")
+    any_friend = False
+    for fr in u.get("friends", []):
+        f_rels = summarize_rels(fr, "f")
+        if f_rels:
+            any_friend = True
+            print(f"  -> {fr['username']}: {', '.join(f_rels)}")
+    if not any_friend:
+        print("  Ningún amigo directo tiene interacción con este evento.")
