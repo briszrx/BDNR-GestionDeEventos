@@ -380,8 +380,10 @@ def query_5_similar_users_by_topics_and_category(client: pydgraph.DgraphClient):
 
     query = """
     query req5($uname: string) {
-        user(func: eq(username, $uname)) @filter(type(User)) {
+        var(func: eq(username, $uname)) @filter(type(User)) {
             me as uid
+        }
+        user(func: eq(username, $uname)) @filter(type(User)) {
             username
             my_events: ATTENDED {
                 event_name
@@ -416,6 +418,8 @@ def query_5_similar_users_by_topics_and_category(client: pydgraph.DgraphClient):
         tname = topic["topic_name"]
         for su in topic.get("similar_users", []):
             suname = su["username"]
+            if suname == u["username"]:
+                continue
             matches.setdefault(suname, {"topics": set(), "categories": set(), "events": set()})
             matches[suname]["topics"].add(tname)
             for tev in su.get("their_events", []):
@@ -436,7 +440,6 @@ def query_5_similar_users_by_topics_and_category(client: pydgraph.DgraphClient):
             print(f"   Eventos explicativos: {', '.join(info['events'])}")
     if not found:
         print("No se encontraron usuarios que compartan tanto tema como categoría asistida.")
-
 
 def query_6_inactive_friends_reactivation(client: pydgraph.DgraphClient):
     """Req 6: Amigos directos inactivos en una categoría (últimos 3 meses) y propuestas futuras."""
