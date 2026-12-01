@@ -287,3 +287,222 @@ def query_3_recommend_by_interests_and_friends(client: pydgraph.DgraphClient):
         print(f"* {ev['event_name']} ({ev['category']}) | {ev['date']} | {ev['venue']} | Org: {item['organizer']}")
         print(f"   Temas en común: {', '.join(item['topics'])}")
         print(f"   Justificado por: {', '.join(item['justifications'])}")
+
+
+# ==============================================================================
+# BLOQUE 2: Requerimientos 4, 5 y 6
+# ==============================================================================
+
+def query_4_organizer_loyalty(client: pydgraph.DgraphClient):
+    """Req 4: Fidelización de un organizador (asistentes a 3+ eventos y sus amigos vinculados)."""
+    org_name = input("Ingresa el nombre del organizador (ej. Ocesa): ").strip()
+
+    query = """
+    query req4($org: string) {
+        organizers(func: eq(organizer_name, $org)) @filter(type(Organizer)) {
+            organizer_id
+            organizer_name
+            events: ORGANIZES {
+                org_events as uid
+                event_id
+                event_name
+                date
+                category
+                venue
+                attendees: ~ATTENDED {
+                    username
+                    friends: FRIENDS_WITH {
+                        friend_username: username
+                        friend_att: ATTENDED @filter(uid(org_events)) { event_name }
+                        friend_int: INTERESTED_IN @filter(uid(org_events)) { event_name }
+                    }
+                }
+            }
+        }
+    }
+    """
+    data = run_dql(client, query, {"$org": org_name})
+    orgs = data.get("organizers", [])
+    if not orgs:
+        print("Organizador no encontrado.")
+        return
+
+    if len(orgs) > 1:
+        print("Se encontraron varios organizadores con ese nombre:")
+        for i, o in enumerate(orgs, 1):
+            ev_names = [e["event_name"] for e in o.get("events", [])]
+            print(f"  {i}. {o['organizer_name']} ({o['organizer_id']}) -> Eventos: {', '.join(ev_names)}")
+        idx = int(input("Selecciona el organizador: ")) - 1
+        org = orgs[idx]
+    else:
+        org = orgs[0]
+
+    user_events = {}
+    user_friends_map = {}
+
+    for ev in org.get("events", []):
+        for att in ev.get("attendees", []):
+            uname = att["username"]
+            user_events.setdefault(uname, set()).add(ev["event_name"])
+            user_friends_map.setdefault(uname, set())
+            for fr in att.get("friends", []):
+                if fr.get("friend_att") or fr.get("friend_int"):
+                    user_friends_map[uname].add(fr["friend_username"])
+
+    print(f"\n--- Fidelización del organizador: {org['organizer_name']} ---")
+    print("Eventos organizados:")
+    for ev in org.get("events", []):
+        print(f"  - {ev['event_name']} | {ev['date']} | {ev['category']} | {ev['venue']}")
+
+    recurrent = {u: evs for u, evs in user_events.items() if len(evs) >= 3}
+    print("\nUsuarios recurrentes (3+ eventos distintos):")
+    if not recurrent:
+        print("  Ningún usuario alcanzó 3 asistencias con este organizador.")
+        return
+
+    for uname, evs in recurrent.items():
+        friends = ", ".join(user_friends_map[uname]) or "Ninguno"
+        print(f"  * {uname} ({len(evs)} eventos: {', '.join(evs)}) -> Amigos vinculados: {friends}")
+
+
+def query_5_similar_users_by_topics_and_category(client: pydgraph.DgraphClient):
+    """Req 5: Usuarios afines que comparten al menos 1 Topic y asistencia en >= 1 categoría común."""
+    username = input("Ingresa el username del usuario (ej. ana_gomez): ").strip()
+
+    query = """
+    query req5($uname: string) {
+        user(func: eq(username, $uname)) @filter(type(User)) {
+            me as uid
+            username
+            my_events: ATTENDED {
+                event_name
+                category
+            }
+            my_topics: HAS_INTEREST {
+                topic_name
+                similar_users: ~HAS_INTEREST @filter(not uid(me)) {
+                    username
+                    their_events: ATTENDED {
+                        event_name
+                        category
+                    }
+                }
+            }
+        }
+    }
+    """
+    data = run_dql(client, query, {"$uname": username})
+    users = data.get("user", [])
+    if not users:
+        print("Usuario no encontrado.")
+        return
+
+    u = users[0]
+    my_cat_events = {}
+    for ev in u.get("my_events", []):
+        my_cat_events.setdefault(ev["category"], set()).add(ev["event_name"])
+
+    matches = {}
+    for topic in u.get("my_topics", []):
+        tname = topic["topic_name"]
+        for su in topic.get("similar_users", []):
+            suname = su["username"]
+            matches.setdefault(suname, {"topics": set(), "categories": set(), "events": set()})
+            matches[suname]["topics"].add(tname)
+            for tev in su.get("their_events", []):
+                cat = tev["category"]
+                if cat in my_cat_events:
+                    matches[suname]["categories"].add(cat)
+                    matches[suname]["events"].update(my_cat_events[cat])
+                    matches[suname]["events"].add(tev["event_name"])
+
+    print(f"\n--- Usuarios afines a {u['username']} ---")
+    found = False
+    for suname, info in matches.items():
+        if info["topics"] and info["categories"]:
+            found = True
+            print(f"* {suname}")
+            print(f"   Temas compartidos: {', '.join(info['topics'])}")
+            print(f"   Categorías en común: {', '.join(info['categories'])}")
+            print(f"   Eventos explicativos: {', '.join(info['events'])}")
+    if not found:
+        print("No se encontraron usuarios que compartan tanto tema como categoría asistida.")
+
+
+def query_6_inactive_friends_reactivation(client: pydgraph.DgraphClient):
+    """Req 6: Amigos directos inactivos en una categoría (últimos 3 meses) y propuestas futuras."""
+    username = input("Ingresa el username del usuario (ej. ana_gomez): ").strip()
+    category = input("Ingresa la categoría a analizar (ej. Festival): ").strip()
+
+    now = datetime.now(timezone.utc)
+    three_months_ago = (now - timedelta(days=90)).isoformat()
+    now_iso = now.isoformat()
+
+    query = """
+    query req6($uname: string, $cat: string, $now: string) {
+        user(func: eq(username, $uname)) @filter(type(User)) {
+            username
+            my_past: ATTENDED @filter(eq(category, $cat)) {
+                event_id
+                event_name
+            }
+            friends: FRIENDS_WITH {
+                username
+                past_attended: ATTENDED @facets(interaction_date) @filter(eq(category, $cat)) {
+                    event_id
+                    event_name
+                    date
+                }
+                past_interested: INTERESTED_IN @facets(interaction_date) @filter(eq(category, $cat)) {
+                    event_id
+                    event_name
+                }
+                friends_of_friend: FRIENDS_WITH {
+                    fof_name: username
+                    future_proposals: INTERESTED_IN @facets(interaction_date) @filter(eq(category, $cat) and gt(date, $now)) {
+                        event_id
+                        event_name
+                        date
+                        venue
+                    }
+                }
+            }
+        }
+    }
+    """
+    data = run_dql(client, query, {"$uname": username, "$cat": category, "$now": now_iso})
+    users = data.get("user", [])
+    if not users:
+        print("Usuario no encontrado.")
+        return
+
+    u = users[0]
+    my_past_ids = {e["event_id"] for e in u.get("my_past", [])}
+
+    print(f"\n--- Amigos inactivos en '{category}' (últimos 3 meses) de {u['username']} ---")
+    found = False
+    for fr in u.get("friends", []):
+        attended = fr.get("past_attended", [])
+        if not attended:
+            continue
+
+        recent_att = any(e.get("ATTENDED|interaction_date", "") >= three_months_ago for e in attended)
+        recent_int = any(e.get("INTERESTED_IN|interaction_date", "") >= three_months_ago for e in fr.get("past_interested", []))
+
+        if not recent_att and not recent_int:
+            found = True
+            shared_past = [e["event_name"] for e in attended if e["event_id"] in my_past_ids]
+            print(f"\n* Amigo inactivo: {fr['username']}")
+            print(f"   Eventos pasados compartidos: {', '.join(shared_past) if shared_past else 'Ninguno'}")
+
+            proposals = []
+            for fof in fr.get("friends_of_friend", []):
+                for prop in fof.get("future_proposals", []):
+                    proposals.append(f"{prop['event_name']} ({prop['date']}, {prop['venue']}) [interés de {fof['fof_name']}]")
+            print(f"   Propuestas futuras para reactivar: {', '.join(proposals) if proposals else 'Sin propuestas futuras'}")
+
+    if not found:
+        print("No se detectaron amigos inactivos en esa categoría.")
+
+
+
