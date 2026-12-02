@@ -13,14 +13,331 @@ from dgraph.schema import drop_all_data, apply_schema
 
 
 def populate_cassandra():
-    # 1. Se abre cada CSV de data/Cassandra/ con csv.DictReader, que entrega cada fila como diccionario.
-    # 2. Se convierten los tipos antes de insertar (int(), float(), fechas con datetime).
-    # 3. Se prepara una sentencia INSERT por tabla con session.prepare(), como en el laboratorio.
-    # 4. Cassandra modela una tabla por consulta: el mismo dato se inserta en todas las tablas que lo necesiten.
-    # 5. Se recorren las filas y se insertan en lotes pequeños con BatchStatement (como execute_batch de la tarea de logística).
-    # 6. Las tablas de resumen (actividad por categoría, eventos por disponibilidad) se calculan a partir de
-    #    los eventos, asistencias, cancelaciones e interacciones ya generados.
-    # 7. Se valida con un SELECT / conteo por tabla.
+    import importlib.util
+    from cassandra.query import BatchStatement, BatchType
+    from connect import get_cassandra_session
+
+    # El proyecto no incluye CSV en data/Cassandra; los eventos y sedes se
+    # obtienen de los CSV generados por generar_datos_mongo().
+    Faker.seed(42)
+    random.seed(42)
+    generar_datos_mongo()
+
+    schema_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "cassandra",
+        "generar_tablas.py",
+    )
+    spec = importlib.util.spec_from_file_location(
+        "gestion_eventos_cassandra_schema", schema_path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"No se pudo cargar el esquema: {schema_path}")
+
+    schema = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(schema)
+
+    session = get_cassandra_session()
+    schema.generar_tablas(session)
+    session.set_keyspace("gestion_eventos")
+
+    table_names = (
+        "user_interactions",
+        "user_attendances",
+        "changes_on_event",
+        "events_by_venue",
+        "events_by_category",
+        "events_by_availability",
+    )
+    for table_name in table_names:
+        session.execute(f"TRUNCATE {table_name}")
+
+    def leer_csv(path):
+        with open(path, mode="r", encoding="utf-8", newline="") as file:
+            return list(csv.DictReader(file))
+
+    venues = leer_csv(os.path.join("data", "Mongo", "venues.csv"))
+    events = leer_csv(os.path.join("data", "Mongo", "events.csv"))
+    venues_by_id = {venue["_id"]: venue for venue in venues}
+
+    rng = random.Random(42)
+    fecha_referencia = datetime(2026, 11, 30, 12, 0, 0)
+    usernames = [f"usuario_{number:03d}" for number in range(1, 51)]
+
+    event_records = []
+    interaction_rows = []
+    attendance_rows = []
+    change_rows = []
+    interaction_counts = {}
+    attendance_counts = {}
+
+    used_interaction_keys = set()
+    used_attendance_keys = set()
+
+    for event in events:
+        venue = venues_by_id.get(event["venue_id"])
+        if venue is None:
+            raise ValueError(
+                f"No se encontró la sede {event['venue_id']} "
+                f"del evento {event['_id']}"
+            )
+
+        event_date = datetime.fromisoformat(event["date"])
+        status = event["status"].strip().lower()
+        capacity = int(venue["max_capacity"])
+
+        if status == "cancelado":
+            available_spots = 0
+            registered_attendees = 0
+        else:
+            available_spots = rng.randint(0, capacity)
+            registered_attendees = capacity - available_spots
+
+        record = {
+            "event_name": event["name"],
+            "event_date": event_date,
+            "category": event["category"],
+            "venue_name": event["venue_name"],
+            "status": status,
+            "city": event["city"],
+            "registered_attendees": registered_attendees,
+            "available_spots": available_spots,
+        }
+        event_records.append(record)
+        interaction_counts[event["name"], event_date] = 0
+        attendance_counts[event["name"], event_date] = 0
+
+        created_time = min(event_date - timedelta(days=30), fecha_referencia)
+        status_change_time = min(event_date - timedelta(days=1), fecha_referencia)
+        if status_change_time <= created_time:
+            status_change_time = created_time + timedelta(minutes=1)
+
+        change_rows.append(
+            (
+                event["name"],
+                created_time,
+                "evento_creado",
+                "",
+                "creado",
+                "admin",
+                "Registro inicial del evento",
+            )
+        )
+        change_rows.append(
+            (
+                event["name"],
+                status_change_time,
+                "cancelacion" if status == "cancelado" else "estado_actualizado",
+                "programado",
+                status,
+                "admin",
+                "Actualización del estado del evento",
+            )
+        )
+
+    interaction_types = (
+        "vista",
+        "interes",
+        "comentario",
+        "incidente",
+        "agresion",
+    )
+
+    for username in usernames:
+        selected_events = rng.sample(
+            event_records,
+            k=min(len(event_records), rng.randint(5, 12)),
+        )
+
+        for index, event in enumerate(selected_events):
+            base_time = min(event["event_date"], fecha_referencia)
+            interaction_time = base_time - timedelta(
+                days=rng.randint(0, 30),
+                hours=rng.randint(0, 23),
+                seconds=index,
+            )
+            interaction_type = rng.choice(interaction_types)
+
+            # interaction_type forma parte de la clave primaria de la tabla.
+            key = (username, interaction_time, interaction_type)
+            while key in used_interaction_keys:
+                interaction_time += timedelta(seconds=1)
+                key = (username, interaction_time, interaction_type)
+            used_interaction_keys.add(key)
+
+            interaction_rows.append(
+                (
+                    username,
+                    interaction_time,
+                    interaction_type,
+                    event["event_name"],
+                    event["category"],
+                    f"Interacción de prueba: {interaction_type}",
+                )
+            )
+            interaction_counts[
+                event["event_name"], event["event_date"]
+            ] += 1
+
+    for event in event_records:
+        if event["status"] == "cancelado" or event["event_date"] > fecha_referencia:
+            continue
+
+        key_event = (event["event_name"], event["event_date"])
+        attendee_count = min(
+            len(usernames),
+            event["registered_attendees"],
+            20,
+        )
+        if attendee_count == 0:
+            continue
+
+        for username in rng.sample(usernames, k=attendee_count):
+            attendance_time = event["event_date"] + timedelta(
+                hours=rng.randint(1, 5)
+            )
+            key = (username, attendance_time, event["venue_name"])
+            while key in used_attendance_keys:
+                attendance_time += timedelta(seconds=1)
+                key = (username, attendance_time, event["venue_name"])
+            used_attendance_keys.add(key)
+
+            attendance_status = rng.choice(("asistio", "visito"))
+            access_type = rng.choice(("general", "preferente", "vip"))
+            stay_duration = (
+                float(rng.randint(60, 240))
+                if attendance_status == "asistio"
+                else float(rng.randint(10, 50))
+            )
+
+            attendance_rows.append(
+                (
+                    username,
+                    attendance_time,
+                    event["venue_name"],
+                    event["event_name"],
+                    attendance_status,
+                    access_type,
+                    stay_duration,
+                )
+            )
+            attendance_counts[key_event] += 1
+
+    venue_rows = []
+    category_rows = []
+    availability_rows = []
+
+    for event in event_records:
+        event_key = (event["event_name"], event["event_date"])
+        venue_rows.append(
+            (
+                event["venue_name"],
+                event["event_date"],
+                event["event_name"],
+                event["category"],
+                event["status"],
+                attendance_counts[event_key],
+            )
+        )
+        category_rows.append(
+            (
+                event["category"],
+                event["event_date"],
+                event["event_name"],
+                event["venue_name"],
+                event["registered_attendees"],
+                event["available_spots"],
+                interaction_counts[event_key],
+            )
+        )
+
+        if event["status"] != "cancelado":
+            availability = (
+                "disponible" if event["available_spots"] > 0 else "lleno"
+            )
+            availability_rows.append(
+                (
+                    availability,
+                    event["registered_attendees"],
+                    event["event_name"],
+                    event["event_date"],
+                    event["venue_name"],
+                    event["available_spots"],
+                )
+            )
+
+    inserts = {
+        "user_interactions": (
+            """
+            INSERT INTO user_interactions (
+                username, interaction_time, interaction_type,
+                event_name, category, details
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            interaction_rows,
+        ),
+        "user_attendances": (
+            """
+            INSERT INTO user_attendances (
+                username, attendance_time, venue_name, event_name,
+                attendance_status, access_type, stay_duration
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            attendance_rows,
+        ),
+        "changes_on_event": (
+            """
+            INSERT INTO changes_on_event (
+                event_name, change_time, change_type, previous_status,
+                new_status, changed_by, description
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            change_rows,
+        ),
+        "events_by_venue": (
+            """
+            INSERT INTO events_by_venue (
+                venue_name, event_date, event_name, category,
+                status, attendees_count
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            venue_rows,
+        ),
+        "events_by_category": (
+            """
+            INSERT INTO events_by_category (
+                category, event_date, event_name, venue_name,
+                registered_attendees, available_spots, interactions_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            category_rows,
+        ),
+        "events_by_availability": (
+            """
+            INSERT INTO events_by_availability (
+                availability, registered_attendees, event_name,
+                event_date, venue_name, available_spots
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            availability_rows,
+        ),
+    }
+
+    batch_size = 50
+    for table_name, (insert_cql, rows) in inserts.items():
+        prepared = session.prepare(insert_cql)
+
+        for start in range(0, len(rows), batch_size):
+            batch = BatchStatement(batch_type=BatchType.UNLOGGED)
+            for row in rows[start:start + batch_size]:
+                batch.add(prepared, row)
+            session.execute(batch)
+
+    for table_name in table_names:
+        result = session.execute(
+            f"SELECT COUNT(*) AS total FROM {table_name}"
+        ).one()
+        print(f"[Cassandra] {table_name}: {result.total} filas insertadas.")
     pass
 
 
