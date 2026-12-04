@@ -17,6 +17,7 @@ def populate_cassandra():
     from cassandra.query import BatchStatement, BatchType
     from connect import get_cassandra_session
 
+    # Fija semillas para reproducibilidad y genera los CSV base desde Mongo y Dgraph.
     # Cassandra usa los catálogos de eventos de Mongo y Dgraph, y los usuarios
     # definidos por Dgraph.
     Faker.seed(42)
@@ -24,6 +25,8 @@ def populate_cassandra():
     generar_datos_mongo()
     generate_dgraph_csvs()
 
+    # Importa el módulo generar_tablas.py desde su ruta física, abre sesión
+    # en Cassandra, recrea las tablas y selecciona el keyspace 'gestion_eventos'.
     schema_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "cassandra",
@@ -42,6 +45,7 @@ def populate_cassandra():
     schema.generar_tablas(session, recrear_tablas_de_eventos=True)
     session.set_keyspace("gestion_eventos")
 
+    # Vacía las 6 tablas destino antes de insertar los nuevos registros.
     table_names = (
         "user_interactions",
         "user_attendances",
@@ -53,6 +57,8 @@ def populate_cassandra():
     for table_name in table_names:
         session.execute(f"TRUNCATE {table_name}")
 
+    # Carga sedes, eventos y usuarios en memoria, creando diccionarios de
+    # búsqueda rápida por ID y por (nombre, ciudad).
     def leer_csv(path):
         with open(path, mode="r", encoding="utf-8", newline="") as file:
             return list(csv.DictReader(file))
@@ -69,6 +75,8 @@ def populate_cassandra():
         (venue["venue_name"], venue["city"]): venue for venue in venues
     }
 
+    # Consolida los eventos de Mongo y Dgraph en un catálogo único sin duplicados,
+    # normalizando las fechas ISO a UTC sin zona horaria.
     rng = random.Random(42)
     fecha_referencia = datetime(2026, 11, 30, 12, 0, 0)
     events_by_key = {}
@@ -135,6 +143,8 @@ def populate_cassandra():
             },
         )
 
+    # Calcula el aforo disponible/ocupado por evento y genera dos entradas de
+    # auditoría por cada uno (creación y actualización de estado).
     event_records = []
     interaction_rows = []
     attendance_rows = []
@@ -199,6 +209,8 @@ def populate_cassandra():
             )
         )
 
+    # Asigna entre 5 y 12 interacciones aleatorias por usuario, evita colisiones
+    # en la clave primaria sumando segundos y acumula el total por evento.
     interaction_types = (
         "vista",
         "interes",
@@ -243,6 +255,8 @@ def populate_cassandra():
                 event["event_name"], event["event_date"]
             ] += 1
 
+    # Genera registros de asistencia (máximo 20 por evento) solo para eventos
+    # pasados y no cancelados, asignando tipo de acceso y duración de estancia.
     for event in event_records:
         if event["status"] == "cancelado" or event["event_date"] > fecha_referencia:
             continue
@@ -287,6 +301,8 @@ def populate_cassandra():
             )
             attendance_counts[key_event] += 1
 
+    # Prepara las filas para events_by_venue, events_by_category y
+    # events_by_availability combinando datos del evento con los conteos calculados.
     venue_rows = []
     category_rows = []
     availability_rows = []
@@ -330,6 +346,8 @@ def populate_cassandra():
                 )
             )
 
+    # Prepara las sentencias INSERT, ejecuta escrituras en lotes UNLOGGED de 50
+    # registros por eficiencia e imprime el conteo final por tabla.
     inserts = {
         "user_interactions": (
             """
