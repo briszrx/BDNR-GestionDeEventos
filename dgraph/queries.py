@@ -45,9 +45,7 @@ def select_event_edition(client: pydgraph.DgraphClient, event_name_partial: str)
     return None
 
 
-# ==============================================================================
 # BLOQUE 1 Requerimientos 1, 2 y 3
-# ==============================================================================
 
 def query_1_recommend_by_friends(client: pydgraph.DgraphClient):
     """Req 1: Recomendar eventos de una categoría por amigos de 1er y 2do grado (priorizando 1er grado)."""
@@ -297,9 +295,8 @@ def query_3_recommend_by_interests_and_friends(client: pydgraph.DgraphClient):
         print(f"   Justificado por: {', '.join(item['justifications'])}")
 
 
-# ==============================================================================
 # BLOQUE 2: Requerimientos 4, 5 y 6
-# ==============================================================================
+
 
 def query_4_organizer_loyalty(client: pydgraph.DgraphClient):
     """Req 4: Fidelización de un organizador (asistentes a 3+ eventos y sus amigos vinculados)."""
@@ -518,9 +515,7 @@ def query_6_inactive_friends_reactivation(client: pydgraph.DgraphClient):
 
 
 
-# ==============================================================================
 # BLOQUE 3: Requerimientos 7 y 8
-# ==============================================================================
 
 def query_7_key_opinion_leaders(client: pydgraph.DgraphClient):
     """Req 7: Usuarios que recomendaron un evento y lograron >= 2 amigos influenciados después."""
