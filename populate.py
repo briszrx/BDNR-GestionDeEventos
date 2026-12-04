@@ -2,7 +2,7 @@ import csv
 import json
 import os
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from bson.objectid import ObjectId
 from faker import Faker
 import pydgraph
@@ -17,11 +17,14 @@ def populate_cassandra():
     from cassandra.query import BatchStatement, BatchType
     from connect import get_cassandra_session
 
-    # El proyecto no incluye CSV en data/Cassandra; los eventos y sedes se
-    # obtienen de los CSV generados por generar_datos_mongo().
+    # Cassandra usa los catálogos de eventos de Mongo y Dgraph, y los usuarios
+    # definidos por Dgraph.
     Faker.seed(42)
     random.seed(42)
     generar_datos_mongo()
+    Faker.seed(42)
+    random.seed(42)
+    generate_dgraph_csvs()
 
     schema_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
@@ -38,7 +41,7 @@ def populate_cassandra():
     spec.loader.exec_module(schema)
 
     session = get_cassandra_session()
-    schema.generar_tablas(session)
+    schema.generar_tablas(session, recrear_tablas_de_eventos=True)
     session.set_keyspace("gestion_eventos")
 
     table_names = (
@@ -57,12 +60,82 @@ def populate_cassandra():
             return list(csv.DictReader(file))
 
     venues = leer_csv(os.path.join("data", "Mongo", "venues.csv"))
-    events = leer_csv(os.path.join("data", "Mongo", "events.csv"))
+    mongo_events = leer_csv(os.path.join("data", "Mongo", "events.csv"))
+    dgraph_events = leer_csv(os.path.join("data", "Dgraph", "events.csv"))
+    usernames = [
+        user["username"]
+        for user in leer_csv(os.path.join("data", "Dgraph", "users.csv"))
+    ]
     venues_by_id = {venue["_id"]: venue for venue in venues}
+    venues_by_name_city = {
+        (venue["venue_name"], venue["city"]): venue for venue in venues
+    }
 
     rng = random.Random(42)
     fecha_referencia = datetime(2026, 11, 30, 12, 0, 0)
-    usernames = [f"usuario_{number:03d}" for number in range(1, 51)]
+    events_by_key = {}
+
+    def normalizar_fecha(value):
+        event_date = datetime.fromisoformat(value)
+        if event_date.tzinfo is not None:
+            event_date = event_date.astimezone(timezone.utc).replace(tzinfo=None)
+        return event_date
+
+    for event in mongo_events:
+        venue = venues_by_id.get(event["venue_id"])
+        if venue is None:
+            raise ValueError(
+                f"No se encontró la sede {event['venue_id']} "
+                f"del evento {event['_id']}"
+            )
+        event_date = normalizar_fecha(event["date"])
+        key = (
+            event["name"],
+            event["category"],
+            event_date,
+            event["venue_name"],
+            event["city"],
+        )
+        events_by_key[key] = {
+            "name": event["name"],
+            "category": event["category"],
+            "date": event_date,
+            "venue_name": event["venue_name"],
+            "city": event["city"],
+            "status": event["status"].strip().lower(),
+            "max_capacity": int(venue["max_capacity"]),
+        }
+
+    for event in dgraph_events:
+        event_date = normalizar_fecha(event["date"])
+        key = (
+            event["event_name"],
+            event["category"],
+            event_date,
+            event["venue"],
+            event["city"],
+        )
+        venue = venues_by_name_city.get((event["venue"], event["city"]))
+        if venue is None:
+            raise ValueError(
+                f"No se encontró la sede {event['venue']} en {event['city']}"
+            )
+        events_by_key.setdefault(
+            key,
+            {
+                "name": event["event_name"],
+                "category": event["category"],
+                "date": event_date,
+                "venue_name": event["venue"],
+                "city": event["city"],
+                "status": (
+                    "finalizado"
+                    if event_date <= fecha_referencia
+                    else "activo"
+                ),
+                "max_capacity": int(venue["max_capacity"]),
+            },
+        )
 
     event_records = []
     interaction_rows = []
@@ -74,17 +147,10 @@ def populate_cassandra():
     used_interaction_keys = set()
     used_attendance_keys = set()
 
-    for event in events:
-        venue = venues_by_id.get(event["venue_id"])
-        if venue is None:
-            raise ValueError(
-                f"No se encontró la sede {event['venue_id']} "
-                f"del evento {event['_id']}"
-            )
-
-        event_date = datetime.fromisoformat(event["date"])
-        status = event["status"].strip().lower()
-        capacity = int(venue["max_capacity"])
+    for event in events_by_key.values():
+        event_date = event["date"]
+        status = event["status"]
+        capacity = event["max_capacity"]
 
         if status == "cancelado":
             available_spots = 0
@@ -482,6 +548,10 @@ def populate_dgraph():
             finally:
                 txn.discard()
         return uid_map
+
+    # Mantener los usuarios y eventos sincronizados con los usados por Cassandra.
+    Faker.seed(42)
+    random.seed(42)
 
     # 7. Generar los CSV base de data/Dgraph/ (red de amigos, co-asistencias, inactivos y recurrentes)
     generate_dgraph_csvs()

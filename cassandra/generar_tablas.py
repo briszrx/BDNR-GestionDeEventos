@@ -10,7 +10,7 @@ TABLES = (
 )
 
 
-def generar_tablas(session):
+def generar_tablas(session, recrear_tablas_de_eventos=False):
     session.execute(
         f"""
         CREATE KEYSPACE IF NOT EXISTS {KEYSPACE}
@@ -21,6 +21,14 @@ def generar_tablas(session):
         """
     )
     session.set_keyspace(KEYSPACE)
+
+    if recrear_tablas_de_eventos:
+        for table_name in (
+            "events_by_venue",
+            "events_by_category",
+            "events_by_availability",
+        ):
+            session.execute(f"DROP TABLE IF EXISTS {table_name}")
 
     statements = [
         """
@@ -75,9 +83,10 @@ def generar_tablas(session):
             category text,
             status text,
             attendees_count int,
-            PRIMARY KEY ((venue_name), event_date)
+            PRIMARY KEY ((venue_name), event_date, event_name)
         ) WITH CLUSTERING ORDER BY (
-            event_date ASC
+            event_date ASC,
+            event_name ASC
         )
         """,
         """
@@ -89,9 +98,10 @@ def generar_tablas(session):
             registered_attendees int,
             available_spots int,
             interactions_count int,
-            PRIMARY KEY ((category), event_date)
+            PRIMARY KEY ((category), event_date, event_name)
         ) WITH CLUSTERING ORDER BY (
-            event_date ASC
+            event_date ASC,
+            event_name ASC
         )
         """,
         """
@@ -102,9 +112,16 @@ def generar_tablas(session):
             event_date timestamp,
             venue_name text,
             available_spots int,
-            PRIMARY KEY ((availability), registered_attendees)
+            PRIMARY KEY (
+                (availability),
+                registered_attendees,
+                event_name,
+                event_date
+            )
         ) WITH CLUSTERING ORDER BY (
-            registered_attendees DESC
+            registered_attendees DESC,
+            event_name ASC,
+            event_date ASC
         )
         """,
     ]
