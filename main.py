@@ -30,6 +30,27 @@ from mongo.queries import (
     req8_boletaje_evento,
 )
 
+import importlib.util
+import os
+
+_cassandra_queries_path = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "cassandra",
+    "queries.py",
+)
+_cassandra_queries_spec = importlib.util.spec_from_file_location(
+    "gestion_eventos_cassandra_queries",
+    _cassandra_queries_path,
+)
+if _cassandra_queries_spec is None or _cassandra_queries_spec.loader is None:
+    raise ImportError(
+        f"No se pudieron cargar las consultas Cassandra: "
+        f"{_cassandra_queries_path}"
+    )
+
+cassandra_queries = importlib.util.module_from_spec(_cassandra_queries_spec)
+_cassandra_queries_spec.loader.exec_module(cassandra_queries)
+
 def leer_opcion(mensaje):
     entrada = input(mensaje).strip()
     if not entrada:
@@ -69,7 +90,30 @@ def imprimir_execution_stats(nombre_req, stats):
     print("-" * 50)
 
 
+def imprimir_resultados_cassandra(resultados):
+    if not resultados:
+        print("\nNo se encontraron resultados.")
+        return
+
+    print(f"\nSe encontraron {len(resultados)} resultado(s):")
+    for indice, fila in enumerate(resultados, start=1):
+        print(f"\nResultado #{indice}")
+        for campo, valor in fila._asdict().items():
+            print(f"  {campo}: {valor}")
+
+
 def menu_cassandra(session):
+    def leer_rango_fechas():
+        fecha_inicio_texto = input("Fecha inicio (YYYY-MM-DD): ").strip()
+        fecha_fin_texto = input("Fecha fin (YYYY-MM-DD): ").strip()
+
+        fecha_inicio = datetime.strptime(fecha_inicio_texto, "%Y-%m-%d")
+        fecha_fin = datetime.strptime(
+            fecha_fin_texto + " 23:59:59",
+            "%Y-%m-%d %H:%M:%S",
+        )
+        return fecha_inicio, fecha_fin
+
     while True:
         print("\n--- Bitácoras, historial y actividad temporal (Cassandra) ---")
         print("1. Últimas 15 interacciones de un usuario")
@@ -82,34 +126,105 @@ def menu_cassandra(session):
         print("8. Eventos por disponibilidad (disponible / lleno)")
         print("9. Regresar al menú principal")
 
-        try:
-            option = leer_opcion("\nSelecciona una de las consultas: ")
-            if option is None:
-                continue
-        except ValueError:
-            print("Por favor, ingresa un número válido.")
+        option = leer_opcion("\nSelecciona una de las consultas: ")
+        if option is None:
             continue
 
-        if option == 1:
-            print("Consulta 1 Cassandra")
-        elif option == 2:
-            print("Consulta 2 Cassandra")
-        elif option == 3:
-            print("Consulta 3 Cassandra")
-        elif option == 4:
-            print("Consulta 4 Cassandra")
-        elif option == 5:
-            print("Consulta 5 Cassandra")
-        elif option == 6:
-            print("Consulta 6 Cassandra")
-        elif option == 7:
-            print("Consulta 7 Cassandra")
-        elif option == 8:
-            print("Consulta 8 Cassandra")
-        elif option == 9:
-            break
-        else:
-            print("No se puede eso. Intenta otra vez")
+        try:
+            if option == 1:
+                username = input("Nombre de usuario: ").strip()
+                resultados = cassandra_queries.req1_ultimas_interacciones(
+                    session, username
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 2:
+                venue_name = input("Nombre de la sede: ").strip()
+                fecha_inicio, fecha_fin = leer_rango_fechas()
+                resultados = cassandra_queries.req2_eventos_por_sede(
+                    session, venue_name, fecha_inicio, fecha_fin
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 3:
+                event_name = input("Nombre del evento: ").strip()
+                change_type = input(
+                    "Tipo de cambio (Enter para omitir): "
+                ).strip()
+                resultados = cassandra_queries.req3_cambios_de_evento(
+                    session,
+                    event_name,
+                    change_type or None,
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 4:
+                username = input("Nombre de usuario: ").strip()
+                fecha_inicio, fecha_fin = leer_rango_fechas()
+                interaction_type = input(
+                    "Tipo de interacción (Enter para omitir): "
+                ).strip()
+                resultados = cassandra_queries.req4_interacciones_por_rango(
+                    session,
+                    username,
+                    fecha_inicio,
+                    fecha_fin,
+                    interaction_type or None,
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 5:
+                username = input("Nombre de usuario: ").strip()
+                venue_name = input("Nombre de la sede: ").strip()
+                fecha_inicio, fecha_fin = leer_rango_fechas()
+                resultados = cassandra_queries.req5_visitas_usuario_en_sede(
+                    session,
+                    username,
+                    venue_name,
+                    fecha_inicio,
+                    fecha_fin,
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 6:
+                username = input("Nombre de usuario: ").strip()
+                resultados = (
+                    cassandra_queries.req6_historial_asistencias_usuario(
+                        session, username
+                    )
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 7:
+                category = input("Categoría del evento: ").strip()
+                fecha_inicio, fecha_fin = leer_rango_fechas()
+                resultados = cassandra_queries.req7_actividad_por_categoria(
+                    session,
+                    category,
+                    fecha_inicio,
+                    fecha_fin,
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 8:
+                availability = input(
+                    "Disponibilidad (disponible/lleno): "
+                ).strip()
+                resultados = (
+                    cassandra_queries.req8_eventos_por_disponibilidad(
+                        session, availability
+                    )
+                )
+                imprimir_resultados_cassandra(resultados)
+
+            elif option == 9:
+                break
+
+            else:
+                print("Opción inválida. Elige un número del 1 al 9.")
+
+        except ValueError as error:
+            print(f"Entrada inválida: {error}")
 
 
 def menu_mongo(db):
