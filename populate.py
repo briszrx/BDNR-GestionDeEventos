@@ -22,8 +22,6 @@ def populate_cassandra():
     Faker.seed(42)
     random.seed(42)
     generar_datos_mongo()
-    Faker.seed(42)
-    random.seed(42)
     generate_dgraph_csvs()
 
     schema_path = os.path.join(
